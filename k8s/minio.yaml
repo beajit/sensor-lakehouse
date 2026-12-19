@@ -1,0 +1,96 @@
+# S3-compatible object storage: Iceberg warehouse, lakeFS storage, raw camera frames.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: minio-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: minio
+  labels: {app: minio}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: minio}
+  template:
+    metadata:
+      labels: {app: minio}
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: minio
+          image: minio/minio:RELEASE.2024-10-13T13-34-11Z
+          args: ["server", "/data", "--console-address", ":9001"]
+          env:
+            - name: MINIO_ROOT_USER
+              valueFrom: {secretKeyRef: {name: lakehouse-credentials, key: MINIO_ROOT_USER}}
+            - name: MINIO_ROOT_PASSWORD
+              valueFrom: {secretKeyRef: {name: lakehouse-credentials, key: MINIO_ROOT_PASSWORD}}
+          ports:
+            - {name: s3, containerPort: 9000}
+            - {name: console, containerPort: 9001}
+          readinessProbe:
+            httpGet: {path: /minio/health/ready, port: 9000}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /minio/health/live, port: 9000}
+            initialDelaySeconds: 20
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 768Mi}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: minio-data}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: minio
+spec:
+  selector: {app: minio}
+  ports:
+    - {name: s3, port: 9000, targetPort: 9000}
+    - {name: console, port: 9001, targetPort: 9001}
+---
+# Creates buckets and a lifecycle rule. Idempotent; safe to re-run.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: minio-init
+spec:
+  backoffLimit: 10
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      containers:
+        - name: mc
+          image: minio/mc:RELEASE.2024-10-08T09-37-26Z
+          env:
+            - name: MC_USER
+              valueFrom: {secretKeyRef: {name: lakehouse-credentials, key: MINIO_ROOT_USER}}
+            - name: MC_PASS
+              valueFrom: {secretKeyRef: {name: lakehouse-credentials, key: MINIO_ROOT_PASSWORD}}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              until mc alias set local http://minio:9000 "$MC_USER" "$MC_PASS"; do
+                echo "waiting for minio..."; sleep 3
+              done
+              mc mb --ignore-existing local/warehouse
+              mc mb --ignore-existing local/lakefs-data
+              mc mb --ignore-existing local/raw-media
+              # Data lifecycle: raw camera frames expire after 90 days in this demo.
+              # In production you would transition them to a cold/archive tier instead.
+              mc ilm rule add --expire-days 90 local/raw-media || true
+              mc ls local

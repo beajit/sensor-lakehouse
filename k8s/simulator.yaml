@@ -1,0 +1,39 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sensor-simulator
+  labels: {app: sensor-simulator}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: sensor-simulator}
+  template:
+    metadata:
+      labels: {app: sensor-simulator}
+    spec:
+      enableServiceLinks: false
+      initContainers:
+        - name: wait-for-kafka
+          image: busybox:1.36
+          command: ["sh", "-c", "until nc -z kafka 9092; do echo waiting for kafka; sleep 3; done"]
+      containers:
+        - name: simulator
+          image: sensor-lakehouse/simulator:0.1.0
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: KAFKA_BOOTSTRAP, value: "kafka:9092"}
+            - {name: KAFKA_TOPIC, value: "sensor.telemetry"}
+            - {name: VEHICLES, value: "25"}
+            - {name: RATE_HZ, value: "2"}
+            - {name: FAULT_RATE, value: "0.03"}
+            - {name: DUPLICATE_RATE, value: "0.01"}
+            - {name: FRAME_EVERY_N, value: "200"}
+            - {name: S3_ENDPOINT, value: "http://minio:9000"}
+            - {name: FRAME_BUCKET, value: "raw-media"}
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom: {secretKeyRef: {name: lakehouse-credentials, key: AWS_ACCESS_KEY_ID}}
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: lakehouse-credentials, key: AWS_SECRET_ACCESS_KEY}}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 256Mi}

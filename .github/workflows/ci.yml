@@ -1,0 +1,61 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check .
+      - run: pytest
+
+  manifests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install kubeconform
+        run: |
+          curl -sSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar xz
+          sudo mv kubeconform /usr/local/bin/
+      - name: Validate rendered manifests
+        run: |
+          kubectl kustomize k8s | kubeconform -strict -summary -
+          sed -e 's/__DATASET__/ci/g' -e 's/__VERSION__/v0/g' k8s/jobs/export-dataset-job.yaml \
+            | kubeconform -strict -summary -
+
+  images:
+    runs-on: ubuntu-latest
+    needs: [test]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build Spark image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/spark/Dockerfile
+          push: false
+          build-args: GIT_SHA=${{ github.sha }}
+          tags: sensor-lakehouse/spark:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Build simulator image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/simulator/Dockerfile
+          push: false
+          tags: sensor-lakehouse/simulator:ci

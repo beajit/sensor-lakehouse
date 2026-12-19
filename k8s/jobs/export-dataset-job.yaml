@@ -1,0 +1,34 @@
+# On-demand job: publish a versioned training dataset to lakeFS.
+# Rendered by `make export DATASET=... VERSION=...` (replaces __DATASET__ / __VERSION__).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: export-dataset-__DATASET__-__VERSION__
+  namespace: lakehouse
+  labels:
+    app.kubernetes.io/part-of: sensor-lakehouse
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  template:
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      containers:
+        - name: spark
+          image: sensor-lakehouse/spark:0.1.0
+          imagePullPolicy: IfNotPresent
+          args: ["export_training_dataset.py", "--dataset-name", "__DATASET__", "--version", "__VERSION__", "--merge-to-main"]
+          env:
+            - {name: SPARK_DRIVER_MEMORY, value: "1200m"}
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom: {secretKeyRef: {name: lakehouse-credentials, key: AWS_ACCESS_KEY_ID}}
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: lakehouse-credentials, key: AWS_SECRET_ACCESS_KEY}}
+            - name: LAKEFS_ACCESS_KEY_ID
+              valueFrom: {secretKeyRef: {name: lakehouse-credentials, key: LAKEFS_ACCESS_KEY_ID}}
+            - name: LAKEFS_SECRET_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: lakehouse-credentials, key: LAKEFS_SECRET_ACCESS_KEY}}
+          resources:
+            requests: {cpu: 250m, memory: 1536Mi}
+            limits: {memory: 2Gi}

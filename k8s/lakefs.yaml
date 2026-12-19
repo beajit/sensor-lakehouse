@@ -1,0 +1,81 @@
+# lakeFS: Git-like versioning (branches, commits, merges) over object storage.
+# Used here to version ML training datasets exported from the lakehouse.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: lakefs-metadata
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lakefs
+  labels: {app: lakefs}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: lakefs}
+  template:
+    metadata:
+      labels: {app: lakefs}
+    spec:
+      enableServiceLinks: false
+      initContainers:
+        - name: fix-permissions
+          image: busybox:1.36
+          command: ["sh", "-c", "chmod 0777 /data"]
+          volumeMounts:
+            - {name: metadata, mountPath: /data}
+      containers:
+        - name: lakefs
+          image: treeverse/lakefs:1.38.0
+          args: ["run"]
+          ports:
+            - {name: http, containerPort: 8000}
+          env:
+            - {name: LAKEFS_LISTEN_ADDRESS, value: "0.0.0.0:8000"}
+            - {name: LAKEFS_DATABASE_TYPE, value: "local"}
+            - {name: LAKEFS_DATABASE_LOCAL_PATH, value: "/data/metadata"}
+            - {name: LAKEFS_BLOCKSTORE_TYPE, value: "s3"}
+            - {name: LAKEFS_BLOCKSTORE_S3_ENDPOINT, value: "http://minio:9000"}
+            - {name: LAKEFS_BLOCKSTORE_S3_FORCE_PATH_STYLE, value: "true"}
+            - {name: LAKEFS_BLOCKSTORE_S3_REGION, value: "us-east-1"}
+            - {name: LAKEFS_BLOCKSTORE_S3_DISCOVER_BUCKET_REGION, value: "false"}
+            - {name: LAKEFS_STATS_ENABLED, value: "false"}
+            - {name: LAKEFS_INSTALLATION_USER_NAME, value: "admin"}
+            - name: LAKEFS_BLOCKSTORE_S3_CREDENTIALS_ACCESS_KEY_ID
+              valueFrom: {secretKeyRef: {name: lakehouse-credentials, key: AWS_ACCESS_KEY_ID}}
+            - name: LAKEFS_BLOCKSTORE_S3_CREDENTIALS_SECRET_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: lakehouse-credentials, key: AWS_SECRET_ACCESS_KEY}}
+            - name: LAKEFS_AUTH_ENCRYPT_SECRET_KEY
+              valueFrom: {secretKeyRef: {name: lakehouse-credentials, key: LAKEFS_AUTH_ENCRYPT_SECRET_KEY}}
+            - name: LAKEFS_INSTALLATION_ACCESS_KEY_ID
+              valueFrom: {secretKeyRef: {name: lakehouse-credentials, key: LAKEFS_ACCESS_KEY_ID}}
+            - name: LAKEFS_INSTALLATION_SECRET_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: lakehouse-credentials, key: LAKEFS_SECRET_ACCESS_KEY}}
+          readinessProbe:
+            httpGet: {path: /_health, port: 8000}
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          volumeMounts:
+            - {name: metadata, mountPath: /data}
+      volumes:
+        - name: metadata
+          persistentVolumeClaim: {claimName: lakefs-metadata}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: lakefs
+spec:
+  selector: {app: lakefs}
+  ports:
+    - {name: http, port: 8000, targetPort: 8000}

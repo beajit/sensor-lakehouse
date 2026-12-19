@@ -1,0 +1,72 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: spark-checkpoints
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spark-streaming-ingest
+  labels: {app: spark-streaming-ingest}
+spec:
+  replicas: 1                 # exactly one writer per checkpoint
+  strategy: {type: Recreate}  # never two instances sharing a checkpoint
+  selector:
+    matchLabels: {app: spark-streaming-ingest}
+  template:
+    metadata:
+      labels: {app: spark-streaming-ingest}
+    spec:
+      enableServiceLinks: false
+      securityContext:
+        fsGroup: 185
+      initContainers:
+        - name: wait-for-deps
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - |
+              for hp in kafka:9092 minio:9000 iceberg-rest:8181; do
+                until nc -z ${hp%:*} ${hp#*:}; do echo "waiting for $hp"; sleep 3; done
+              done
+      containers:
+        - name: spark
+          image: sensor-lakehouse/spark:0.1.0
+          imagePullPolicy: IfNotPresent
+          args: ["streaming_ingest.py"]
+          env:
+            - {name: SPARK_DRIVER_MEMORY, value: "1200m"}
+            - {name: SPARK_MASTER, value: "local[2]"}
+            - {name: KAFKA_BOOTSTRAP, value: "kafka:9092"}
+            - {name: KAFKA_TOPIC, value: "sensor.telemetry"}
+            - {name: CHECKPOINT_DIR, value: "/checkpoints/streaming_ingest"}
+            - {name: TRIGGER_INTERVAL, value: "15 seconds"}
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom: {secretKeyRef: {name: lakehouse-credentials, key: AWS_ACCESS_KEY_ID}}
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: lakehouse-credentials, key: AWS_SECRET_ACCESS_KEY}}
+          ports:
+            - {name: spark-ui, containerPort: 4040}
+          resources:
+            requests: {cpu: 500m, memory: 1536Mi}
+            limits: {memory: 2Gi}
+          volumeMounts:
+            - {name: checkpoints, mountPath: /checkpoints}
+      volumes:
+        - name: checkpoints
+          persistentVolumeClaim: {claimName: spark-checkpoints}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: spark-streaming-ui
+spec:
+  selector: {app: spark-streaming-ingest}
+  ports:
+    - {name: ui, port: 4040, targetPort: 4040}

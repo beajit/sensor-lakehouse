@@ -1,0 +1,65 @@
+# Scheduled batch jobs. Trigger manually with e.g.:
+#   kubectl -n lakehouse create job gold-now --from=cronjob/spark-build-gold
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: spark-build-gold
+spec:
+  schedule: "*/15 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      ttlSecondsAfterFinished: 3600
+      template:
+        spec:
+          restartPolicy: Never
+          enableServiceLinks: false
+          containers:
+            - name: spark
+              image: sensor-lakehouse/spark:0.1.0
+              imagePullPolicy: IfNotPresent
+              args: ["build_gold.py"]
+              env:
+                - {name: SPARK_DRIVER_MEMORY, value: "1200m"}
+                - name: AWS_ACCESS_KEY_ID
+                  valueFrom: {secretKeyRef: {name: lakehouse-credentials, key: AWS_ACCESS_KEY_ID}}
+                - name: AWS_SECRET_ACCESS_KEY
+                  valueFrom: {secretKeyRef: {name: lakehouse-credentials, key: AWS_SECRET_ACCESS_KEY}}
+              resources:
+                requests: {cpu: 250m, memory: 1536Mi}
+                limits: {memory: 2Gi}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: spark-table-maintenance
+spec:
+  schedule: "7 */2 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      ttlSecondsAfterFinished: 3600
+      template:
+        spec:
+          restartPolicy: Never
+          enableServiceLinks: false
+          containers:
+            - name: spark
+              image: sensor-lakehouse/spark:0.1.0
+              imagePullPolicy: IfNotPresent
+              args: ["table_maintenance.py", "--snapshot-retention-hours", "24", "--retain-last", "20"]
+              env:
+                - {name: SPARK_DRIVER_MEMORY, value: "1200m"}
+                - name: AWS_ACCESS_KEY_ID
+                  valueFrom: {secretKeyRef: {name: lakehouse-credentials, key: AWS_ACCESS_KEY_ID}}
+                - name: AWS_SECRET_ACCESS_KEY
+                  valueFrom: {secretKeyRef: {name: lakehouse-credentials, key: AWS_SECRET_ACCESS_KEY}}
+              resources:
+                requests: {cpu: 250m, memory: 1536Mi}
+                limits: {memory: 2Gi}
